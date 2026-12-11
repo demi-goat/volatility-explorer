@@ -49,3 +49,7 @@ The training-period estimates and forecast test come from the accompanying disse
     pip install numpy scipy matplotlib
     python volatility_explorer.py
     python gse_volatility.py
+
+## Forecast lab
+
+`index.html` is an interactive dashboard comparing GBM, GARCH(1,1) and jump-diffusion forecasts. Open it in a browser. In Codespaces, run `python -m http.server 8000` and open the forwarded port.

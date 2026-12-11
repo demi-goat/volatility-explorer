@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>body{margin:0}</style>
+<title>GSE forecast lab</title>
+<meta name="claude:search" content="Interactive dashboard comparing GBM, GARCH(1,1) and jump-diffusion forecasts of the Ghana Stock Exchange Composite Index. Move sliders, backtest on held-out months or forecast ahead, and upload your own monthly CSV. Three fan charts and a comparison table.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600&display=swap">
+<style>
+/* layout: control rail on the left, three stacked fan charts and a scoreboard on the right */
+:root{--bg:#f4f6f8;--card:#fff;--fg:#17202a;--mut:#5d6b7a;--line:#dde3e9;--accent:#12395c;--gbm:#257de0;--garch:#f47230;--jump:#00b894}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101418;--card:#191e24;--fg:#e8edf2;--mut:#98a5b3;--line:#2c343d;--accent:#9cc6ee;--gbm:#338ced;--garch:#e76624;--jump:#00a888;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101418;--card:#191e24;--fg:#e8edf2;--mut:#98a5b3;--line:#2c343d;--accent:#9cc6ee;--gbm:#338ced;--garch:#e76624;--jump:#00a888;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:14px/1.5 Inter,system-ui,sans-serif;padding:24px max(16px,env(safe-area-inset-right,0px)) 40px max(16px,env(safe-area-inset-left,0px))}
+.wrap{max-width:1120px;margin:auto}
+h1,h2{font-family:'Space Grotesk',system-ui,sans-serif;margin:0;color:var(--accent)}
+h1{font-size:28px}h2{font-size:16px}
+.sub{color:var(--mut);margin:4px 0 20px;max-width:65ch}
+.grid{display:grid;grid-template-columns:270px minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:780px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.stack{display:flex;flex-direction:column;gap:14px;min-width:0}
+label{display:block;font-weight:500}label output{float:right;color:var(--mut);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--accent)}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:7px;padding:6px 10px;cursor:pointer}
+button[aria-pressed=true]{background:var(--accent);color:var(--card);border-color:var(--accent)}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+input[type=file]{max-width:100%;font:inherit;color:var(--mut)}
+.small{font-size:12px;color:var(--mut)}
+.key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}
+svg{display:block;width:100%;height:auto;touch-action:pan-y}
+svg text{fill:var(--mut);font-size:11px}
+.read{min-height:21px;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left;white-space:normal}
+</style>
+<div class="wrap">
+<h1>GSE forecast lab</h1>
+<p class="sub">Three models forecast the same index. Hide recent months to test them against what really happened, or forecast past the end of the data.</p>
+<div class="grid">
+<div class="card stack">
+  <div class="row" role="group" aria-label="Mode"><button id="mBack" aria-pressed="true">Test on past</button><button id="mFwd" aria-pressed="false">Forecast ahead</button></div>
+  <label><span id="hName">Months hidden</span> <output id="oH"></output><input id="h" type="range" min="3" max="24" value="12"></label>
+  <label>Drift change (per year) <output id="oD"></output><input id="d" type="range" min="-30" max="30" value="0"></label>
+  <label>Volatility multiplier <output id="oV"></output><input id="v" type="range" min="50" max="250" step="10" value="100"></label>
+  <label>Jumps per year <output id="oL"></output><input id="l" type="range" min="0" max="6" step="0.1" value="1"></label>
+  <label>Jump size multiplier <output id="oJ"></output><input id="j" type="range" min="0" max="300" step="10" value="100"></label>
+  <label>Simulations <output id="oN"></output><input id="n" type="range" min="1000" max="20000" step="1000" value="10000"></label>
+  <div class="row"><button id="log" aria-pressed="false">Log scale</button><button id="reset">Reset</button></div>
+  <label>Your own data (CSV)<input id="file" type="file" accept=".csv,text/csv"></label>
+  <div class="small">Two columns: month (2021-06) and index value. One row per month, at least 24 rows.</div>
+  <div class="small" id="msg" role="status"></div>
+</div>
+<div class="stack">
+  <div class="card scroll"><h2>Scoreboard</h2><table id="score"></table><div class="small" id="note"></div></div>
+  <div class="card read" id="read">Point at a chart to read values.</div>
+  <div class="card"><h2><span class="key" style="background:var(--gbm)"></span>Geometric Brownian motion</h2><div class="small">Constant drift and volatility.</div><svg id="c0"></svg></div>
+  <div class="card"><h2><span class="key" style="background:var(--garch)"></span>GARCH(1,1)</h2><div class="small">Volatility reacts to recent shocks.</div><svg id="c1"></svg></div>
+  <div class="card"><h2><span class="key" style="background:var(--jump)"></span>Jump diffusion</h2><div class="small">Normal movement plus occasional sudden jumps.</div><svg id="c2"></svg></div>
+  <div class="small">Solid dark line: actual index. Colored line: average forecast. Dark band: middle 50% of simulations. Light band: middle 95%. These are model scenarios, not investment advice.</div>
+</div></div></div>
+<script>
+const GSE=[2643.67,2717.30,2750.37,2855.29,2864.31,2866.76,2789.34,2766.80,2696.45,2742.85,2691.19,2554.79,2545.48,2518.86,2508.99,2460.12,2460.31,2463.27,2443.91,2354.02,2408.03,2745.33,2741.46,2511.29,2808.03,2976.77,3084.79,3172.35,3125.62,3169.90,3130.23,3172.43,3227.85,3456.20,3687.09,3753.69,3829.61,4493.92,4359.85,4369.44,4385.94,4694.37,4888.53,5229.44,5659.76,6217.90,6095.57,6150.31,6248.48,6992.29,7330.37,8168.35,8385.35,8610.15,8770.25,9006.51,12869.20,13060.13,15130.52,14354.79];
+const addM=(k,i)=>{const [y,m]=k.split('-').map(Number),t=y*12+m-1+i;return Math.floor(t/12)+'-'+String(t%12+1).padStart(2,'0')};
+const base={dates:GSE.map((_,i)=>addM('2021-06',i)),px:GSE};
+let data=base,mode='back',logY=false,lamTouched=false,view;
+const $=id=>document.getElementById(id);
+const fmt=x=>x.toLocaleString('en-GB',{maximumFractionDigits:0});
+const mean=a=>a.reduce((s,x)=>s+x,0)/a.length;
+const sd=a=>{const m=mean(a);return Math.sqrt(mean(a.map(x=>(x-m)**2)))};
+const med=a=>{const s=[...a].sort((x,y)=>x-y),n=s.length;return n%2?s[(n-1)/2]:(s[n/2-1]+s[n/2])/2};
+function rng(seed){return()=>{seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const gauss=u=>Math.sqrt(-2*Math.log(1-u()))*Math.cos(2*Math.PI*u());
+function poisson(l,u){const L=Math.exp(-l);let k=0,p=1;do{k++;p*=u()}while(p>L);return k-1}
+
+/* GARCH(1,1) with variance targeting: search alpha and beta, coarse then fine */
+function fitGarch(r){
+  const m=mean(r),e=r.map(x=>x-m),V=mean(e.map(x=>x*x));
+  const ll=(a,b)=>{let h=V,s=0;for(const x of e){s-=.5*(Math.log(h)+x*x/h);h=V*(1-a-b)+a*x*x+b*h}return{s,next:h}};
+  let best={s:-Infinity};
+  const scan=(a0,a1,b0,b1,st)=>{for(let a=a0;a<=a1+1e-9;a+=st)for(let b=b0;b<=b1+1e-9;b+=st){if(a<0||b<0||a+b>.995)continue;const f=ll(a,b);if(f.s>best.s)best={...f,a,b}}};
+  scan(0,.6,0,.98,.02);scan(best.a-.02,best.a+.02,best.b-.02,best.b+.02,.002);
+  return{m,V,a:best.a,b:best.b,next:best.next};
+}
+/* Jumps: returns more than 2.5 robust standard deviations from the median */
+function fitJump(r){
+  const c=med(r),s=Math.max(1.4826*med(r.map(x=>Math.abs(x-c))),1e-4);
+  const J=r.filter(x=>Math.abs(x-c)>2.5*s),C=r.filter(x=>Math.abs(x-c)<=2.5*s);
+  const m=mean(C),sig=sd(C);
+  return{m,s:sig,lam:J.length/r.length,mj:J.length?mean(J)-m:0,sj:J.length>1?sd(J):sig,count:J.length};
+}
+function run(){
+  const H=+$('h').value,back=mode==='back',{px,dates}=data;
+  const T=back?px.length-H:px.length,train=px.slice(0,T),r=train.slice(1).map((p,i)=>Math.log(p/train[i]));
+  const S0=train[T-1],N=+$('n').value,dm=+$('d').value/100/12,vm=+$('v').value/100,jm=+$('j').value/100;
+  const m=mean(r),s=sd(r),g=fitGarch(r),jp=fitJump(r);
+  if(!lamTouched)$('l').value=(jp.lam*12).toFixed(1);
+  const lam=lamTouched?+$('l').value/12:jp.lam;
+  const sims=[
+    (u)=>{let x=0;return()=>x+=m+dm+s*vm*gauss(u)},
+    (u)=>{let x=0,h=g.next;return()=>{const e=Math.sqrt(h)*gauss(u);x+=g.m+dm+vm*e;h=g.V*(1-g.a-g.b)+g.a*e*e+g.b*h;return x}},
+    (u)=>{let x=0;return()=>{let q=jp.m+dm+jp.s*vm*gauss(u);for(let k=poisson(lam,u);k>0;k--)q+=jm*(jp.mj+jp.sj*gauss(u));return x+=q}}
+  ];
+  const out=sims.map((make,k)=>{
+    const cols=Array.from({length:H},()=>new Float64Array(N)),u=rng(11+k);
+    for(let i=0;i<N;i++){const step=make(u);for(let t=0;t<H;t++)cols[t][i]=S0*Math.exp(step())}
+    return cols.map(c=>{let sum=0;for(const x of c)sum+=x;c.sort();const q=p=>c[Math.min(N-1,Math.floor(p*N))];let lo=0;while(lo<N&&c[lo]<S0)lo++;return{mean:sum/N,lo:q(.025),q1:q(.25),q3:q(.75),hi:q(.975),fall:lo/N}});
+  });
+  const actual=back?px.slice(T):[];
+  view={H,T,S0,out,actual,back,all:back?dates:dates.concat(Array.from({length:H},(_,i)=>addM(dates[dates.length-1],i+1)))};
+  score(r,g,jp,lam);draw();
+  $('oH').textContent=H;$('oD').textContent=($('d').value>0?'+':'')+$('d').value+'%';$('oV').textContent='×'+vm.toFixed(1);$('oL').textContent=(lam*12).toFixed(1);$('oJ').textContent='×'+jm.toFixed(1);$('oN').textContent=fmt(N);
+}
+function score(r,g,jp,lam){
+  const {out,actual,back,H,S0}=view,row=(name,f)=>'<tr><td>'+name+'</td>'+out.map(o=>'<td>'+f(o)+'</td>').join('')+'</tr>';
+  let h='<tr><th>Measure</th><th>GBM</th><th>GARCH</th><th>Jump</th></tr>';
+  if(back){
+    h+=row('Average error (MAPE)',o=>(100*mean(actual.map((a,i)=>Math.abs(a-o[i].mean)/a))).toFixed(1)+'%');
+    h+=row('Actual inside 95% band',o=>actual.filter((a,i)=>a>=o[i].lo&&a<=o[i].hi).length+' of '+H);
+  }
+  h+=row('Average forecast, final month',o=>fmt(o[H-1].mean));
+  h+=row('95% low, final month',o=>fmt(o[H-1].lo));
+  h+=row('95% high, final month',o=>fmt(o[H-1].hi));
+  h+=row('Chance of ending below start',o=>(100*o[H-1].fall).toFixed(1)+'%');
+  $('score').innerHTML=h;
+  const naive=back?' Holding the index flat at '+fmt(S0)+' would give an error of '+(100*mean(actual.map(a=>Math.abs(a-S0)/a))).toFixed(1)+'%.':'';
+  $('note').textContent='Fitted on '+r.length+' monthly returns.'+naive+' GARCH alpha '+g.a.toFixed(2)+', beta '+g.b.toFixed(2)+'. Jumps found: '+jp.count+'.'+(r.length<100?' With under 100 returns, treat GARCH and jump estimates as rough.':'');
+}
+function draw(){
+  const {T,H,out,all,S0}=view,px=data.px,W=Math.max(320,$('c0').clientWidth||700),Ht=240,L=52,R=10,P=10,B=22;
+  let lo=Math.min(...px,...out.flatMap(o=>o.map(d=>d.lo))),hi=Math.max(...px,...out.flatMap(o=>o.map(d=>d.hi)));
+  if(!logY)lo=0;
+  const f=logY?Math.log:x=>x,n=all.length;
+  const X=i=>L+i/(n-1)*(W-L-R),Y=v=>Ht-B-(f(v)-f(lo))/(f(hi)-f(lo))*(Ht-B-P);
+  const ticks=[0,1,2,3,4].map(i=>logY?lo*Math.pow(hi/lo,i/4):lo+(hi-lo)*i/4);
+  const every=Math.ceil(n/12/(W<500?4:8))*12;
+  Object.assign(view,{W,L,R,X,Y,Ht,B,P});
+  ['gbm','garch','jump'].forEach((c,k)=>{
+    const o=out[k],col='var(--'+c+')',i0=T-1;
+    const line=a=>a.map(([i,v])=>X(i).toFixed(1)+','+Y(v).toFixed(1)).join(' ');
+    const band=(a,b,op)=>'<polygon fill="'+col+'" opacity="'+op+'" points="'+line([[i0,S0],...o.map((d,i)=>[T+i,d[b]]),...o.map((d,i)=>[T+i,d[a]]).reverse()])+'"/>';
+    let s=ticks.map(t=>'<line x1="'+L+'" x2="'+(W-R)+'" y1="'+Y(t)+'" y2="'+Y(t)+'" stroke="var(--line)"/><text x="'+(L-6)+'" y="'+(Y(t)+4)+'" text-anchor="end">'+fmt(t)+'</text>').join('');
+    all.forEach((d,i)=>{if(d.endsWith('-01')&&(+d.slice(0,4))%(every/12)===0)s+='<text x="'+X(i)+'" y="'+(Ht-6)+'" text-anchor="middle">'+d.slice(0,4)+'</text>'});
+    s+=band('lo','hi',.18)+band('q1','q3',.35);
+    s+='<line x1="'+X(i0)+'" x2="'+X(i0)+'" y1="'+P+'" y2="'+(Ht-B)+'" stroke="var(--mut)" stroke-dasharray="3 3"/>';
+    s+='<polyline fill="none" stroke="'+col+'" stroke-width="2" points="'+line([[i0,S0],...o.map((d,i)=>[T+i,d.mean])])+'"/>';
+    s+='<polyline fill="none" stroke="var(--fg)" stroke-width="2" points="'+line(px.map((v,i)=>[i,v]))+'"/>';
+    s+='<line class="cur" y1="'+P+'" y2="'+(Ht-B)+'" stroke="var(--fg)" opacity="0"/>';
+    const el=$('c'+k);el.setAttribute('viewBox','0 0 '+W+' '+Ht);el.setAttribute('role','img');el.setAttribute('aria-label',c+' forecast chart');el.innerHTML=s;
+  });
+}
+function hover(ev){
+  const {W,L,R,X,all,T,out}=view,box=ev.currentTarget.getBoundingClientRect();
+  const x=(ev.clientX-box.left)/box.width*W,i=Math.max(0,Math.min(all.length-1,Math.round((x-L)/(W-L-R)*(all.length-1))));
+  document.querySelectorAll('.cur').forEach(c=>{c.setAttribute('x1',X(i));c.setAttribute('x2',X(i));c.setAttribute('opacity',.35)});
+  let t=all[i]+(i<data.px.length?'  ·  actual '+fmt(data.px[i]):'');
+  if(i>=T)t+='  ·  GBM '+fmt(out[0][i-T].mean)+'  ·  GARCH '+fmt(out[1][i-T].mean)+'  ·  Jump '+fmt(out[2][i-T].mean);
+  $('read').textContent=t;
+}
+[0,1,2].forEach(k=>['pointermove','pointerdown'].forEach(e=>$('c'+k).addEventListener(e,hover)));
+let timer;const later=()=>{clearTimeout(timer);timer=setTimeout(run,60)};
+['h','d','v','j','n'].forEach(id=>$(id).addEventListener('input',later));
+$('l').addEventListener('input',()=>{lamTouched=true;later()});
+function setMode(m){mode=m;$('mBack').setAttribute('aria-pressed',m==='back');$('mFwd').setAttribute('aria-pressed',m==='fwd');$('hName').textContent=m==='back'?'Months hidden':'Months ahead';$('h').max=m==='back'?Math.min(24,data.px.length-18):36;run()}
+$('mBack').onclick=()=>setMode('back');$('mFwd').onclick=()=>setMode('fwd');
+$('log').onclick=()=>{logY=!logY;$('log').setAttribute('aria-pressed',logY);draw()};
+$('reset').onclick=()=>{data=base;lamTouched=false;logY=false;$('log').setAttribute('aria-pressed',false);$('file').value='';$('msg').textContent='';for(const [id,v] of Object.entries({h:12,d:0,v:100,j:100,n:10000}))$(id).value=v;setMode('back')};
+$('file').onchange=ev=>{
+  const f=ev.target.files[0];if(!f)return;const rd=new FileReader();
+  rd.onload=()=>{
+    const rows=[];
+    for(const line of rd.result.split(/\r?\n/)){
+      const mt=line.match(/^\s*"?(\d{4})-(\d{1,2})(?:-\d{1,2})?"?\s*[,;\t]\s*"?([\d,]*\.?\d+)"?\s*$/);
+      if(mt&&+mt[2]>=1&&+mt[2]<=12){const v=+mt[3].replace(/,/g,'');if(v>0)rows.push([mt[1]+'-'+mt[2].padStart(2,'0'),v])}
+    }
+    rows.sort((a,b)=>a[0].localeCompare(b[0]));
+    const gap=rows.some((x,i)=>i&&x[0]!==addM(rows[i-1][0],1));
+    if(rows.length<24){$('msg').textContent='Could not use that file: found '+rows.length+' valid rows, need at least 24 like 2021-06,2643.67.';return}
+    if(gap){$('msg').textContent='Could not use that file: some months are missing or repeated.';return}
+    data={dates:rows.map(x=>x[0]),px:rows.map(x=>x[1])};lamTouched=false;$('msg').textContent='Loaded '+rows.length+' months from '+f.name+'.';
+    if(+$('h').value>Math.min(24,rows.length-18))$('h').value=Math.min(12,rows.length-18);
+    setMode(mode);
+  };
+  rd.readAsText(f);
+};
+let rw=0;window.addEventListener('resize',()=>{if(innerWidth!==rw){rw=innerWidth;draw()}});
+run();
+</script>
